@@ -1,5 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/loader/SettingV3.hpp>
+#include <Geode/ui/ColorPickPopup.hpp>
+#include <Geode/utils/cocos.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 
 using namespace geode::prelude;
@@ -22,34 +24,46 @@ static Kind classify(GameObject* o) {
     return Kind::Other; // порталы, орбы, триггеры не трогаем
 }
 
-struct Layer {
-    float scale;
-    int channel;
-    bool front;
+// Цвета по порядку: основной, дополнительный, блоки, фон, земля
+static char const* STYLE_NAMES[4] = {"Glow", "Neon", "Effect", "Material"};
+static char const* COLOR_NAMES[5] = {"Main", "Accent", "Blocks", "BG", "Ground"};
+static int const PRESETS[4][5][5] = {
+    { // Glow
+        {0xffffff, 0xff2d75, 0x000000, 0x0a0004, 0x000000},
+        {0xffffff, 0x2d9bff, 0x000000, 0x00040c, 0x000000},
+        {0xffffff, 0x3dff7a, 0x000000, 0x000a03, 0x000000},
+        {0xffffff, 0xffa51f, 0x000000, 0x0c0500, 0x000000},
+        {0xffffff, 0xa64bff, 0x000000, 0x06000c, 0x000000}},
+    { // Neon
+        {0xffffff, 0x8a2be2, 0x14002b, 0x12002a, 0x1b0038},
+        {0x00fff0, 0xff00c8, 0x100020, 0x0a0018, 0x140028},
+        {0x39ff14, 0x0b7a3b, 0x001a08, 0x001206, 0x00220c},
+        {0xff3131, 0x8b0000, 0x1a0000, 0x120000, 0x240000},
+        {0xfff200, 0xff7a00, 0x1f1200, 0x140b00, 0x261500}},
+    { // Effect
+        {0xffffff, 0xc8ff1e, 0x5e977f, 0x74b098, 0xffffff},
+        {0xffffff, 0xffe14d, 0x4a6fb5, 0x6a93d9, 0xffffff},
+        {0xffffff, 0xff8ad4, 0x8b5f9e, 0xab7cc0, 0xffffff},
+        {0xffffff, 0x5dfdcb, 0xc26b5a, 0xe08a75, 0xffffff},
+        {0x222222, 0xff5a5f, 0xd9d9d9, 0xf2f2f2, 0x222222}},
+    { // Material
+        {0xd8fff5, 0x52e0c4, 0x123c34, 0x071c18, 0x0d2e27},
+        {0xe0f0ff, 0x4aa8ff, 0x10294a, 0x060f20, 0x0b1c36},
+        {0xfff0d8, 0xd9a05b, 0x3d2914, 0x1c1208, 0x2e1f0f},
+        {0xf0f0f0, 0x9aa0a6, 0x2b2f33, 0x141618, 0x202326},
+        {0xffe0ea, 0xff5c8a, 0x3f1020, 0x1c060e, 0x2e0b17}},
 };
 
-struct Style {
-    char const* name;
-    ccColor3B main, accent;
-    bool blendMain;
-    std::vector<Layer> solid, hazard;
-};
+static std::string colorKey(int style, int i) { return fmt::format("color-{}-{}", style, i); }
 
-// Шаблоны стилей: меняй цвета и слои под себя
-static std::vector<Style> const STYLES = {
-    {"Glow", {40, 120, 255}, {170, 220, 255}, true,
-        {{1.3f, MAIN_CH, false}, {1.15f, MAIN_CH, false}},
-        {{1.35f, MAIN_CH, false}}},
-    {"Neon", {255, 0, 200}, {0, 255, 240}, true,
-        {{1.15f, MAIN_CH, false}, {0.8f, ACCENT_CH, true}},
-        {{1.2f, MAIN_CH, false}, {0.6f, ACCENT_CH, true}}},
-    {"Effect", {255, 110, 0}, {255, 230, 80}, true,
-        {{1.5f, MAIN_CH, false}, {0.4f, ACCENT_CH, true}},
-        {{1.6f, MAIN_CH, false}, {1.25f, ACCENT_CH, false}}},
-    {"Material", {95, 80, 70}, {150, 130, 110}, false,
-        {{0.85f, MAIN_CH, true}, {0.55f, ACCENT_CH, true}},
-        {{0.65f, ACCENT_CH, true}}},
-};
+static ccColor3B getColor(int style, int i) {
+    int v = Mod::get()->getSavedValue<int>(colorKey(style, i), PRESETS[style][0][i]);
+    return ccc3((v >> 16) & 255, (v >> 8) & 255, v & 255);
+}
+
+static void saveColor(int style, int i, ccColor3B c) {
+    Mod::get()->setSavedValue<int>(colorKey(style, i), (c.r << 16) | (c.g << 8) | c.b);
+}
 
 static void setupColor(LevelEditorLayer* editor, int channel, ccColor3B color, bool blend) {
     auto action = editor->m_effectManager->getColorAction(channel);
@@ -58,6 +72,72 @@ static void setupColor(LevelEditorLayer* editor, int channel, ccColor3B color, b
     action->m_fromColor = color;
     action->m_toColor = color;
     action->m_blending = blend;
+}
+
+enum Channel { MAIN = 900, ACCENT = 901, FILL = 902, HALO = 903 };
+
+static GameObject* place(LevelEditorLayer* editor, int id, CCPoint pos, float sx, float sy,
+                         float rot, int channel, int z, bool front = true) {
+    auto o = editor->createObject(id, pos, true);
+    if (!o) return nullptr;
+    o->updateCustomScaleX(sx);
+    o->updateCustomScaleY(sy);
+    o->setRotation(rot);
+    o->m_isNoTouch = true;
+    o->m_editorLayer = DECO_LAYER;
+    o->m_zLayer = front ? ZLayer::T1 : ZLayer::B2;
+    o->m_zOrder = z;
+    if (o->m_baseColor) o->m_baseColor->m_colorID = channel;
+    if (o->m_detailColor) o->m_detailColor->m_colorID = channel;
+    return o;
+}
+
+// Прямоугольник из залитого квадрата (30x30 = один блок)
+static void box(LevelEditorLayer* editor, float x, float y, float w, float h,
+                int channel, int z, float rot = 0.f, bool front = true) {
+    int id = Mod::get()->getSettingValue<int64_t>("fill-id");
+    place(editor, id, {x, y}, w / 30.f, h / 30.f, rot, channel, z, front);
+}
+
+static void decorateBlock(LevelEditorLayer* editor, int style, CCRect r) {
+    float x = r.getMidX(), y = r.getMidY(), w = r.size.width, h = r.size.height;
+    float m = std::min(w, h);
+    float line = style == 2 ? 2.f : 1.5f; // толщина контура
+
+    if (style < 2) box(editor, x, y, w + 8, h + 8, HALO, 0, 0.f, false);
+    box(editor, x, y, w, h, FILL, 1);
+    box(editor, x, y + h / 2 - line / 2, w, line, MAIN, 4);
+    box(editor, x, y - h / 2 + line / 2, w, line, MAIN, 4);
+    box(editor, x - w / 2 + line / 2, y, line, h, MAIN, 4);
+    box(editor, x + w / 2 - line / 2, y, line, h, MAIN, 4);
+
+    if (style == 0) // Glow: светлая верхняя грань
+        box(editor, x, y + h / 2 - 3, w, 5, MAIN, 3);
+    if (style == 1) // Neon: диагональные полосы
+        for (float off : {-7.f, 0.f, 7.f})
+            box(editor, x + off, y - off, m * 0.8f - std::abs(off), 2.5f, ACCENT, 2, -45.f);
+    if (style == 2) // Effect: внутренняя рамка-точка
+        box(editor, x, y, m * 0.2f, m * 0.2f, ACCENT, 2, 45.f);
+    if (style == 3) { // Material: панель и блик
+        box(editor, x, y, w * 0.65f, h * 0.65f, ACCENT, 2);
+        box(editor, x, y, w * 0.45f, h * 0.45f, FILL, 3);
+        box(editor, x, y, m * 0.9f, 3.f, MAIN, 5, -45.f);
+    }
+}
+
+// Шипы, пилы и склоны: контур из копий самого объекта
+static void decorateShape(LevelEditorLayer* editor, int style, GameObject* src) {
+    auto copy = [&](float k, int channel, int z, bool front) {
+        auto o = place(editor, src->m_objectID, src->getPosition(), src->m_scaleX * k,
+                       src->m_scaleY * k, src->getRotation(), channel, z, front);
+        if (o) {
+            o->setFlipX(src->isFlipX());
+            o->setFlipY(src->isFlipY());
+        }
+    };
+    if (style < 2) copy(1.3f, HALO, 0, false);
+    copy(1.05f, MAIN, 4, true);
+    copy(0.75f, style == 3 ? ACCENT : FILL, 5, true);
 }
 
 static int removeDeco(LevelEditorLayer* editor) {
@@ -70,43 +150,101 @@ static int removeDeco(LevelEditorLayer* editor) {
     return found.size();
 }
 
-static void decorate(Style const& style) {
+static void decorate(int style) {
     auto editor = LevelEditorLayer::get();
     if (!editor) return;
+    removeDeco(editor);
 
-    removeDeco(editor); // повторное применение не накапливает декор
-    setupColor(editor, MAIN_CH, style.main, style.blendMain);
-    setupColor(editor, ACCENT_CH, style.accent, false);
+    auto main = getColor(style, 0), accent = getColor(style, 1);
+    auto glow = style == 0 ? accent : (style == 1 ? accent : main);
+    setupColor(editor, MAIN, main, false);
+    setupColor(editor, ACCENT, accent, false);
+    setupColor(editor, FILL, getColor(style, 2), false);
+    setupColor(editor, HALO, ccc3(glow.r * 2 / 3, glow.g * 2 / 3, glow.b * 2 / 3), true);
+    setupColor(editor, 1000, getColor(style, 3), false); // фон
+    setupColor(editor, 1001, getColor(style, 4), false); // земля
 
     std::vector<std::pair<GameObject*, Kind>> targets;
     for (auto obj : CCArrayExt<GameObject*>(editor->m_objects)) {
         auto kind = classify(obj);
         if (kind != Kind::Other && !obj->m_isNoTouch) targets.push_back({obj, kind});
     }
-
     for (auto [src, kind] : targets) {
-        bool hazard = kind == Kind::Spike || kind == Kind::Saw;
-        for (auto const& layer : hazard ? style.hazard : style.solid) {
-            auto deco = editor->createObject(src->m_objectID, src->getPosition(), true);
-            if (!deco) continue;
-            deco->setRotation(src->getRotation());
-            deco->setFlipX(src->isFlipX());
-            deco->setFlipY(src->isFlipY());
-            deco->updateCustomScaleX(src->m_scaleX * layer.scale);
-            deco->updateCustomScaleY(src->m_scaleY * layer.scale);
-            deco->m_isNoTouch = true; // декор не влияет на прохождение
-            deco->m_editorLayer = DECO_LAYER;
-            deco->m_zLayer = layer.front ? ZLayer::T1 : ZLayer::B2;
-            if (deco->m_baseColor) deco->m_baseColor->m_colorID = layer.channel;
-            if (deco->m_detailColor) deco->m_detailColor->m_colorID = layer.channel;
-        }
+        if (kind == Kind::Block || kind == Kind::Slab)
+            decorateBlock(editor, style, src->getObjectRect());
+        else decorateShape(editor, style, src);
     }
-
     Notification::create(
-        fmt::format("{}: обработано объектов: {}", style.name, targets.size()),
+        fmt::format("{}: {} objects", STYLE_NAMES[style], targets.size()),
         NotificationIcon::Success
     )->show();
 }
+
+static CCMenuItemSpriteExtra* addButton(CCMenu* menu, CCNode* sprite, CCPoint pos,
+                                        Function<void()> action) {
+    auto btn = CCMenuItemExt::createSpriteExtra(
+        sprite, [action = std::move(action)](auto) mutable { action(); });
+    menu->addChildAtPosition(btn, Anchor::BottomLeft, pos);
+    return btn;
+}
+
+class StylePopup : public Popup {
+protected:
+    int m_style = 0;
+    ColorChannelSprite* m_swatches[5] = {};
+
+    bool init(int style) {
+        if (!Popup::init(360.f, 240.f)) return false;
+        m_style = style;
+        this->setTitle(STYLE_NAMES[style]);
+
+        for (int p = 0; p < 5; ++p) {
+            auto label = fmt::format("{}", p + 1);
+            auto sprite = ButtonSprite::create(label.c_str());
+            int tint = PRESETS[style][p][style < 2 ? 1 : 2];
+            sprite->setColor(ccc3((tint >> 16) & 255, (tint >> 8) & 255, tint & 255));
+            addButton(m_buttonMenu, sprite, {80.f + p * 50.f, 175.f}, [this, p] {
+                for (int i = 0; i < 5; ++i) {
+                    int v = PRESETS[m_style][p][i];
+                    Mod::get()->setSavedValue<int>(colorKey(m_style, i), v);
+                    m_swatches[i]->setColor(getColor(m_style, i));
+                }
+            });
+        }
+        for (int i = 0; i < 5; ++i) {
+            float x = 60.f + i * 60.f;
+            m_swatches[i] = ColorChannelSprite::create();
+            m_swatches[i]->setColor(getColor(style, i));
+            addButton(m_buttonMenu, m_swatches[i], {x, 120.f}, [this, i] {
+                auto picker = ColorPickPopup::create(getColor(m_style, i));
+                picker->setCallback([self = Ref(this), i](ccColor4B const& c) {
+                    saveColor(self->m_style, i, ccc3(c.r, c.g, c.b));
+                    self->m_swatches[i]->setColor(ccc3(c.r, c.g, c.b));
+                });
+                picker->show();
+            });
+            auto name = CCLabelBMFont::create(COLOR_NAMES[i], "bigFont.fnt");
+            name->setScale(0.35f);
+            m_mainLayer->addChildAtPosition(name, Anchor::BottomLeft, {x, 90.f});
+        }
+        addButton(m_buttonMenu, ButtonSprite::create("Apply"), {180.f, 40.f}, [this] {
+            decorate(m_style);
+            this->onClose(nullptr);
+        });
+        return true;
+    }
+
+public:
+    static StylePopup* create(int style) {
+        auto ret = new StylePopup();
+        if (ret->init(style)) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
 
 class DecoPopup : public Popup {
 protected:
@@ -114,26 +252,18 @@ protected:
         if (!Popup::init(240.f, 240.f)) return false;
         this->setTitle("Auto Deco");
         this->setID("deco-popup"_spr);
-
-        float y = 185.f;
-        for (int i = 0; i <= static_cast<int>(STYLES.size()); ++i) {
-            bool clear = i == static_cast<int>(STYLES.size());
-            auto btn = CCMenuItemSpriteExtra::create(
-                ButtonSprite::create(clear ? "Remove deco" : STYLES[i].name),
-                this, menu_selector(DecoPopup::onButton)
-            );
-            btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, {120.f, y});
-            y -= 37.f;
+        for (int i = 0; i < 4; ++i) {
+            addButton(m_buttonMenu, ButtonSprite::create(STYLE_NAMES[i]),
+                      {120.f, 185.f - i * 37.f}, [this, i] {
+                this->onClose(nullptr);
+                StylePopup::create(i)->show();
+            });
         }
+        addButton(m_buttonMenu, ButtonSprite::create("Remove deco"), {120.f, 37.f}, [this] {
+            if (auto editor = LevelEditorLayer::get()) removeDeco(editor);
+            this->onClose(nullptr);
+        });
         return true;
-    }
-
-    void onButton(CCObject* sender) {
-        int i = sender->getTag();
-        if (i < static_cast<int>(STYLES.size())) decorate(STYLES[i]);
-        else if (auto editor = LevelEditorLayer::get()) removeDeco(editor);
-        this->onClose(nullptr);
     }
 
 public:

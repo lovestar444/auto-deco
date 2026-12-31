@@ -1,9 +1,14 @@
 {
   "geode": "5.10.0",
-  "gd": { "win": "2.2081", "android": "2.2081", "mac": "2.2081", "ios": "2.2081" },
+  "gd": {
+    "win": "2.2081",
+    "android": "2.2081",
+    "mac": "2.2081",
+    "ios": "2.2081"
+  },
   "id": "yourname.auto-deco",
   "name": "Auto Deco",
-  "version": "v0.1.0",
+  "version": "v0.2.0",
   "developer": "YourName",
   "description": "Декорирует layout по готовому стилю",
   "settings": {
@@ -12,6 +17,13 @@
       "name": "Открыть меню декора",
       "default": "Ctrl+Shift+G",
       "category": "editor"
+    },
+    "fill-id": {
+      "type": "int",
+      "name": "ID залитого квадрата",
+      "default": 211,
+      "min": 1,
+      "max": 5000
     }
   }
 }
