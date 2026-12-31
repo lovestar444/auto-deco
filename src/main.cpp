@@ -56,7 +56,7 @@ static int const PRESETS[4][5][5] = {
 
 static std::string colorKey(int style, int i) { return fmt::format("color-{}-{}", style, i); }
 
-static ccColor3B getColor(int style, int i) {
+static ccColor3B styleColor(int style, int i) {
     int v = Mod::get()->getSavedValue<int>(colorKey(style, i), PRESETS[style][0][i]);
     return ccc3((v >> 16) & 255, (v >> 8) & 255, v & 255);
 }
@@ -155,14 +155,14 @@ static void decorate(int style) {
     if (!editor) return;
     removeDeco(editor);
 
-    auto main = getColor(style, 0), accent = getColor(style, 1);
+    auto main = styleColor(style, 0), accent = styleColor(style, 1);
     auto glow = style == 0 ? accent : (style == 1 ? accent : main);
     setupColor(editor, MAIN, main, false);
     setupColor(editor, ACCENT, accent, false);
-    setupColor(editor, FILL, getColor(style, 2), false);
+    setupColor(editor, FILL, styleColor(style, 2), false);
     setupColor(editor, HALO, ccc3(glow.r * 2 / 3, glow.g * 2 / 3, glow.b * 2 / 3), true);
-    setupColor(editor, 1000, getColor(style, 3), false); // фон
-    setupColor(editor, 1001, getColor(style, 4), false); // земля
+    setupColor(editor, 1000, styleColor(style, 3), false); // фон
+    setupColor(editor, 1001, styleColor(style, 4), false); // земля
 
     std::vector<std::pair<GameObject*, Kind>> targets;
     for (auto obj : CCArrayExt<GameObject*>(editor->m_objects)) {
@@ -207,16 +207,16 @@ protected:
                 for (int i = 0; i < 5; ++i) {
                     int v = PRESETS[m_style][p][i];
                     Mod::get()->setSavedValue<int>(colorKey(m_style, i), v);
-                    m_swatches[i]->setColor(getColor(m_style, i));
+                    m_swatches[i]->setColor(styleColor(m_style, i));
                 }
             });
         }
         for (int i = 0; i < 5; ++i) {
             float x = 60.f + i * 60.f;
             m_swatches[i] = ColorChannelSprite::create();
-            m_swatches[i]->setColor(getColor(style, i));
+            m_swatches[i]->setColor(styleColor(style, i));
             addButton(m_buttonMenu, m_swatches[i], {x, 120.f}, [this, i] {
-                auto picker = ColorPickPopup::create(getColor(m_style, i));
+                auto picker = ColorPickPopup::create(styleColor(m_style, i));
                 picker->setCallback([self = Ref(this), i](ccColor4B const& c) {
                     saveColor(self->m_style, i, ccc3(c.r, c.g, c.b));
                     self->m_swatches[i]->setColor(ccc3(c.r, c.g, c.b));
